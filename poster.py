@@ -100,14 +100,18 @@ def get_token(cfg: dict) -> str:
 
 
 def get_channel(cfg: dict) -> str:
-    channel = (
-        os.environ.get("TG_CHANNEL")
-        or cfg.get("channel")
-        or read_env_file().get("TG_CHANNEL")
+    candidates = (
+        os.environ.get("TG_CHANNEL"),
+        cfg.get("channel"),
+        read_env_file().get("TG_CHANNEL"),
     )
-    if not channel:
-        sys.exit("Нет канала. Задай TG_CHANNEL или channel в config.json.")
-    return channel
+    for channel in candidates:
+        if channel and channel.strip() not in ("", "@"):
+            return channel.strip()
+    sys.exit(
+        "Нет канала. Задай TG_CHANNEL или channel в config.json "
+        "(например, @ai_dlya_ludei)."
+    )
 
 
 def multipart(fields: dict, files: dict):
@@ -271,6 +275,28 @@ def is_due(item: dict, now: datetime) -> bool:
 def send_item(token: str, channel: str, item: dict) -> dict:
     caption = item.get("caption", "")
     kind = item.get("type", "text")
+
+    if kind == "poll":
+        question = (item.get("question") or "").strip()
+        options = item.get("options") or []
+        if not question:
+            raise RuntimeError("У опроса нет question")
+        if not 2 <= len(options) <= 10:
+            raise RuntimeError("В опросе должно быть от 2 до 10 вариантов")
+        if any(not (1 <= len(option) <= 100) for option in options):
+            raise RuntimeError("Каждый вариант опроса — от 1 до 100 символов")
+        return api(
+            token,
+            "sendPoll",
+            {
+                "chat_id": channel,
+                "question": question,
+                "options": options,
+                "is_anonymous": item.get("is_anonymous", True),
+                "allows_multiple_answers": item.get("multiple", False),
+            },
+        )
+
     if kind == "photo":
         if len(caption) > CAPTION_LIMIT:
             raise RuntimeError(
@@ -323,7 +349,7 @@ def show_list(items: list) -> None:
         print("Очередь пуста.")
         return
     for item in items:
-        first = (item.get("caption") or "").split("\n")[0][:70]
+        first = (item.get("caption") or item.get("question") or "").split("\n")[0][:70]
         print(
             f"{item.get('id'):<28} {item.get('status', '?'):<10} "
             f"{item.get('scheduled_at', '—'):<25} {first}"
@@ -339,8 +365,13 @@ def dry_run(items: list) -> None:
     for item in pending:
         due = "пора" if is_due(item, now) else "ждёт"
         kind = item.get("type", "text")
-        size = len(item.get("caption", ""))
         print(f"\n--- {item.get('id')} [{kind}] {due} ---")
+        if kind == "poll":
+            print(f"Вопрос: {item.get('question', '')}")
+            for option in item.get("options", []):
+                print(f"  • {option}")
+            continue
+        size = len(item.get("caption", ""))
         if kind == "photo":
             path = (BASE / item.get("image", "")).resolve()
             print(f"Файл: {'ок' if path.exists() else 'НЕТ'} ({path})")
